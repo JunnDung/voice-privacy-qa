@@ -194,7 +194,11 @@ def run(args):
         raise InputError("Cannot read input WAV or local model.") from None
 
     validate_words(words, params.nframes / params.framerate)
-    findings = detect(words)
+    if args.detector == "legacy":
+        findings = detect(words)
+    else:
+        from phone_detector import detect_variant
+        findings = detect_variant(words, variant=args.detector)
     masked, ranges = mask_pcm16(raw, params.framerate, params.nchannels, findings)
     try:
         write_preview(args.masked_wav, args.report, params, masked, {
@@ -216,6 +220,8 @@ def main():
     source.add_argument("--words", type=Path, help="Replay JSON with text/start/end/confidence fields.")
     source.add_argument("--model-dir", type=Path, help="Offline Whisper model directory.")
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--detector", choices=("legacy", "digits_only", "vi_normalized"),
+                        default="legacy", help="Choose a preview detector (default: legacy).")
     args = parser.parse_args()
     try:
         run(args)
