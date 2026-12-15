@@ -39,7 +39,7 @@ Open a PCM16 WAV, compare the original and masked playback, then edit or add ran
 
 ### Resume a review locally
 
-Save a review draft to pause before export. Reopen the draft with the exact original WAV; a byte-for-byte copy works even if renamed. The draft contains frame ranges, their review state, and a source fingerprint, not audio, transcripts, or the source path. Keep it private. Reopening a draft never restores export approval: listen again, resolve any ambiguous ranges, and confirm the current result.
+The desktop review app accepts PCM16 WAV containers up to 64 MiB. Save a review draft to pause before export. Reopen the draft with the exact original WAV; a byte-for-byte copy works even if renamed. The draft contains frame ranges, their review state, and a source fingerprint, not audio, transcripts, or the source path. Keep it private. Reopening a draft never restores export approval: listen again, resolve any ambiguous ranges, and confirm the current result.
 
 ## Compare detectors
 
