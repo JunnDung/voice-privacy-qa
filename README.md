@@ -25,4 +25,18 @@ The original WAV is never written to. Use separate, unused output names on a loc
 
 To replay existing local timestamp data without ASR, replace `--model-dir …` with `--words words.json`. The JSON is an array of objects with `text`, `start`, `end`, and optional `confidence`; keep it off GitHub. Time values are in seconds.
 
-On Linux with libseccomp, run the [milestone smoke check](docs/offline-smoke.md) for evidence with sockets blocked. Only the phone-number preview flow is implemented; no human-listener benchmark or review UI yet.
+On Linux with libseccomp, run the [milestone smoke check](docs/offline-smoke.md) for evidence with sockets blocked. Only phone numbers are in scope. A human-listener benchmark has not been run.
+
+## Review, listen, correct, then export
+
+Run on a graphical desktop with Python's Tk support. Windows uses native WAV playback; Linux and macOS need FFmpeg's `ffplay` on PATH and a working local audio device.
+
+```sh
+python review_app.py --model-dir models/faster-whisper-small
+```
+
+Open a PCM16 WAV, compare the original and masked playback, then edit or add ranges on the waveform or by entering seconds. Amber rows need attention. Ambiguous candidates remain unmasked until you choose to mask or dismiss them. Listen to the whole current masked version even when no candidates were found. Confirm to enable export. An edit clears confirmation. Export uses a new WAV filename and never changes the source.
+
+## Compare detectors
+
+The preset remains `legacy` in both the CLI and review app. For experiments, the CLI accepts `--detector digits_only` and `--detector vi_normalized`. See the [benchmark protocol](docs/benchmark-method.md) and [v0.2 synthetic results](docs/v0.2-results.md). These results measure mask time coverage only; there is no verified audible leakage rate on real voices yet.
