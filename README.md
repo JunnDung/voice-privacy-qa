@@ -40,3 +40,11 @@ Open a PCM16 WAV, compare the original and masked playback, then edit or add ran
 ## Compare detectors
 
 The preset remains `legacy` in both the CLI and review app. For experiments, the CLI accepts `--detector digits_only` and `--detector vi_normalized`. See the [benchmark protocol](docs/benchmark-method.md) and [v0.2 synthetic results](docs/v0.2-results.md). These results measure mask time coverage only; there is no verified audible leakage rate on real voices yet.
+
+### Manual review without a model
+
+Run `python review_app.py` without a model to mark regions yourself. If ASR or replay fails on a valid WAV, the review app opens it in clearly labeled manual mode with **no automatic masks** and export still locked until explicit confirmation. A malformed audio file is not opened. Confirming is not proof that no digits remain.
+
+### Measure what listeners can hear
+
+Follow the [private, blinded listening workflow](docs/listening-study.md). It prepares two separate listener folders from the frozen holdout and scores independently completed forms. No service receives audio or transcripts.

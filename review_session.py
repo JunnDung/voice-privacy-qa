@@ -31,26 +31,35 @@ def wav_bytes(params, pcm):
     return out.getvalue()
 
 
-def analyze(path, *, model_dir=None, words_path=None):
+def analyze(path, *, model_dir=None, words_path=None, allow_manual_fallback=False):
     """Run the same local detector as the CLI; bind ASR to the exact preview PCM."""
-    if (model_dir is None) == (words_path is None):
-        raise ValueError("Choose one analysis source.")
+    if model_dir is not None and words_path is not None:
+        raise ValueError("Choose at most one analysis source.")
     source = Path(path).resolve()
     with source.open("rb") as stream:
         params, raw = redact.read_wav(stream)
-    if words_path is not None:
-        words = redact.load_words(Path(words_path))
-    else:
-        words = redact.transcribe_local(BytesIO(wav_bytes(params, raw)), Path(model_dir))
-    redact.validate_words(words, params.nframes / params.framerate)
-    return ReviewSession(source, params, raw, redact.detect(words))
+    if model_dir is None and words_path is None:
+        return ReviewSession(source, params, raw, [], analysis="manual")
+    try:
+        if words_path is not None:
+            words = redact.load_words(Path(words_path))
+        else:
+            words = redact.transcribe_local(BytesIO(wav_bytes(params, raw)), Path(model_dir))
+        redact.validate_words(words, params.nframes / params.framerate)
+    except redact.InputError:
+        if not allow_manual_fallback:
+            raise
+        return ReviewSession(source, params, raw, [], analysis="failed")
+    return ReviewSession(source, params, raw, redact.detect(words),
+                         analysis="replay" if words_path is not None else "local_asr")
 
 
 class ReviewSession:
-    def __init__(self, source, params, raw, findings):
+    def __init__(self, source, params, raw, findings, *, analysis="local_asr"):
         self.source = source
         self.params = params
         self.original = raw
+        self.analysis = analysis
         self._revision = 0
         self._confirmed = None
         self._regions = []

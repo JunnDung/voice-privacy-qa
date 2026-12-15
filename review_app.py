@@ -45,7 +45,7 @@ def peaks(raw, channels, columns=1500):
 def load_worker(outbox, token, source, model, words):
     # No Tk access from worker threads; errors never echo file contents or paths.
     try:
-        session = analyze(source, model_dir=model, words_path=words)
+        session = analyze(source, model_dir=model, words_path=words, allow_manual_fallback=True)
         points = peaks(session.original, session.params.nchannels)
         outbox.put(("load", token, session, points))
     except Exception:
@@ -176,7 +176,8 @@ class ReviewApp:
 
         header = row()
         label(header, "Voice Privacy QA", 18).pack(side="left")
-        label(header, "NGOẠI TUYẾN" if not self.words_path else "PHÁT LẠI MỐC TỪ",
+        label(header, "PHÁT LẠI MỐC TỪ" if self.words_path else
+              ("NGOẠI TUYẾN" if self.model_dir else "DUYỆT THỦ CÔNG"),
               10, TEAL).pack(side="left", padx=14)
         self.open_btn = button(header, "Mở WAV…   Ctrl+O", self.choose, True)
         self.open_btn.pack(side="right")
@@ -289,7 +290,12 @@ class ReviewApp:
                         self.meta.configure(text=f"WAV   /   {p.nframes / p.framerate:.3f} giây   /   "
                                                  f"{p.framerate} Hz   /   {p.nchannels} kênh")
                         self.refresh(0 if self.session.regions else None)
-                        self.message("Vùng tự động đã gồm đệm. Hãy nghe toàn bộ bản che trước khi xác nhận.")
+                        if self.session.analysis == "manual":
+                            self.message("Chế độ thủ công không dò số. Hãy nghe toàn bộ và tự thêm vùng che.", True)
+                        elif self.session.analysis == "failed":
+                            self.message("Không phân tích được. Chưa có vùng tự động; hãy nghe toàn bộ và tự đánh dấu.", True)
+                        else:
+                            self.message("Vùng tự động đã gồm đệm. Hãy nghe toàn bộ bản che trước khi xác nhận.")
                     else:
                         self.meta.configure(text="Chưa mở được bản ghi.")
                         self.message("Kiểm tra WAV PCM 16-bit và model cục bộ hoặc mốc từ phù hợp.", True)
@@ -335,10 +341,14 @@ class ReviewApp:
         low = sum(r.kind == "low" for r in regions)
         todo = self.session.unresolved if self.session else 0
         summary = f"{len(regions)} vùng   /   {low} độ tin cậy thấp   /   {todo} chưa quyết định"
-        if self.session and not regions:
+        if self.session and self.session.analysis in ("manual", "failed"):
+            prefix = "Phân tích thất bại" if self.session.analysis == "failed" else "Không chạy bộ dò"
+            summary = f"{prefix} · {len(regions)} vùng che thủ công"
+        elif self.session and not regions:
             summary = "Chưa có vùng che. Bản ghi vẫn có thể chứa số điện thoại."
         self.summary.configure(text=summary if self.session else "Vùng cần duyệt",
-                               fg=WARN if todo or low or (self.session and not regions) else INK)
+                               fg=WARN if todo or low or (self.session and
+                               (not regions or self.session.analysis in ("manual", "failed"))) else INK)
         self.revoke()
         self.discard()
 
@@ -544,7 +554,7 @@ class ReviewApp:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--model-dir", type=Path, help="Local faster-whisper model directory.")
     source.add_argument("--words", type=Path, help="Private replay JSON for the selected --wav.")
     parser.add_argument("--wav", type=Path, help="Optional initial PCM16 WAV.")
