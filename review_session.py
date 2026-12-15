@@ -1,13 +1,34 @@
 """Offline, in-memory review state. No transcript survives the analysis step."""
 from dataclasses import dataclass
 from io import BytesIO
+import hashlib
+import json
 import math
 import os
+import re
+import stat
 from pathlib import Path
 import tempfile
 import wave
 
 import redact
+
+
+DRAFT_SUFFIX = ".vpqa-draft.json"
+DRAFT_SCHEMA = "voice-privacy-qa.review-draft.v1"
+MAX_DRAFT_BYTES = 1_048_576
+MAX_DRAFT_REGIONS = 10_000
+MAX_REVIEW_WAV_BYTES = 64 * 1024 * 1024
+KINDS = frozenset(("auto", "low", "suspect", "manual"))
+ANALYSIS_STATES = frozenset(("local_asr", "replay", "manual", "failed"))
+
+
+class DraftError(ValueError):
+    """User-visible draft failure. Never includes private data or paths."""
+
+
+class DraftSourceMismatch(DraftError):
+    """Draft belongs to different original WAV bytes."""
 
 
 @dataclass(frozen=True)
@@ -31,15 +52,43 @@ def wav_bytes(params, pcm):
     return out.getvalue()
 
 
+def read_source(path):
+    """Fingerprint the same immutable WAV bytes used to derive playback/export PCM."""
+    try:
+        source = Path(path).resolve()
+        if not source.is_file():
+            raise redact.InputError("Source must be a regular WAV file.")
+        with source.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise redact.InputError("Source must be a regular WAV file.")
+            if info.st_size < 12:
+                raise redact.InputError("Cannot read source WAV. Use uncompressed PCM 16-bit.")
+            if info.st_size > MAX_REVIEW_WAV_BYTES:
+                raise redact.InputError("Review WAV exceeds the 64 MiB desktop limit.")
+            header = stream.read(12)
+            if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
+                raise redact.InputError("Cannot read source WAV. Use uncompressed PCM 16-bit.")
+            # Keep one bounded snapshot so the fingerprint and PCM are derived from
+            # the same bytes, even if the selected path changes after opening.
+            encoded = header + stream.read(info.st_size - len(header))
+            if len(encoded) != info.st_size or stream.read(1):
+                raise redact.InputError("Source WAV changed while reading.")
+        source_sha256 = hashlib.sha256(encoded).hexdigest()
+        params, raw = redact.read_wav(BytesIO(encoded))
+    except (OSError, RuntimeError):
+        raise redact.InputError("Cannot read source WAV.") from None
+    return source, params, raw, source_sha256
+
+
 def analyze(path, *, model_dir=None, words_path=None, allow_manual_fallback=False):
     """Run the same local detector as the CLI; bind ASR to the exact preview PCM."""
     if model_dir is not None and words_path is not None:
         raise ValueError("Choose at most one analysis source.")
-    source = Path(path).resolve()
-    with source.open("rb") as stream:
-        params, raw = redact.read_wav(stream)
+    source, params, raw, source_sha256 = read_source(path)
     if model_dir is None and words_path is None:
-        return ReviewSession(source, params, raw, [], analysis="manual")
+        return ReviewSession(source, params, raw, [], analysis="manual",
+                             source_sha256=source_sha256)
     try:
         if words_path is not None:
             words = redact.load_words(Path(words_path))
@@ -49,17 +98,80 @@ def analyze(path, *, model_dir=None, words_path=None, allow_manual_fallback=Fals
     except redact.InputError:
         if not allow_manual_fallback:
             raise
-        return ReviewSession(source, params, raw, [], analysis="failed")
+        return ReviewSession(source, params, raw, [], analysis="failed",
+                             source_sha256=source_sha256)
     return ReviewSession(source, params, raw, redact.detect(words),
-                         analysis="replay" if words_path is not None else "local_asr")
+                         analysis="replay" if words_path is not None else "local_asr",
+                         source_sha256=source_sha256)
+
+
+def decode_draft(path):
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise DraftError("Invalid draft file.")
+            result[key] = value
+        return result
+
+    try:
+        path = Path(path)
+        if not path.is_file():
+            raise OSError
+        with path.open("rb") as stream:
+            data = stream.read(MAX_DRAFT_BYTES + 1)
+        if len(data) > MAX_DRAFT_BYTES:
+            raise DraftError("Draft exceeds the size limit.")
+        payload = json.loads(data.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+    except OSError:
+        raise DraftError("Cannot read draft file.") from None
+    except (UnicodeError, ValueError, RecursionError):
+        raise DraftError("Invalid draft file.") from None
+
+    if not isinstance(payload, dict) or set(payload) != {
+            "schema", "source_sha256", "analysis", "regions"} or payload["schema"] != DRAFT_SCHEMA:
+        raise DraftError("Unsupported or invalid draft format.")
+    digest, analysis = payload["source_sha256"], payload["analysis"]
+    if (type(digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or type(analysis) is not str or analysis not in ANALYSIS_STATES):
+        raise DraftError("Invalid draft source or analysis state.")
+    rows = payload["regions"]
+    if not isinstance(rows, list) or len(rows) > MAX_DRAFT_REGIONS:
+        raise DraftError("Invalid draft range list.")
+    regions = []
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 3
+                or type(row[0]) is not int or type(row[1]) is not int
+                or not 0 <= row[0] < row[1]
+                or type(row[2]) is not str or row[2] not in KINDS
+                or (regions and row[0] < regions[-1].start)
+                or (analysis in ("manual", "failed") and row[2] != "manual")):
+            raise DraftError("Invalid draft range.")
+        regions.append(Region(*row))
+    return digest, analysis, regions
+
+
+def restore_draft(draft_path, wav_path):
+    """Reopen stored regions against an explicitly selected, byte-exact WAV."""
+    digest, analysis, regions = decode_draft(draft_path)
+    source, params, raw, source_sha256 = read_source(wav_path)
+    if digest != source_sha256:
+        raise DraftSourceMismatch("The selected WAV does not match this draft.")
+    if any(region.end > params.nframes for region in regions):
+        raise DraftError("Draft range exceeds the source recording.")
+    session = ReviewSession(source, params, raw, [], analysis=analysis, source_sha256=source_sha256)
+    session._regions = regions
+    return session  # Confirmation is never serialized and cannot be restored.
+
 
 
 class ReviewSession:
-    def __init__(self, source, params, raw, findings, *, analysis="local_asr"):
+    def __init__(self, source, params, raw, findings, *, analysis="local_asr", source_sha256=None):
         self.source = source
         self.params = params
         self.original = raw
         self.analysis = analysis
+        self._source_sha256 = source_sha256
         self._revision = 0
         self._confirmed = None
         self._regions = []
@@ -136,6 +248,39 @@ class ReviewSession:
                 lo, hi = item.start * frame_size, item.end * frame_size
                 masked[lo:hi] = bytes(hi - lo)
         return bytes(masked)
+
+    def save_draft(self, dest):
+        """Persist regions and source fingerprint only, independent of approval."""
+        dest = Path(dest)
+        if not dest.name.lower().endswith(DRAFT_SUFFIX):
+            raise DraftError("Choose a review draft filename.")
+        if self._source_sha256 is None:
+            raise DraftError("Reload the source WAV before saving a draft.")
+        if len(self._regions) > MAX_DRAFT_REGIONS:
+            raise DraftError("Draft exceeds the region limit.")
+        if dest.is_symlink() or dest.exists() or dest.resolve() == self.source:
+            raise FileExistsError("Choose a new draft filename.")
+        data = (json.dumps({
+            "schema": DRAFT_SCHEMA,
+            "source_sha256": self._source_sha256,
+            "analysis": self.analysis,
+            "regions": [[r.start, r.end, r.kind] for r in self._regions],
+        }, separators=(",", ":")) + "\n").encode("utf-8")
+        if len(data) > MAX_DRAFT_BYTES:
+            raise DraftError("Draft exceeds the size limit.")
+
+        try:
+            stage = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+            try:
+                with stage:
+                    stage.write(data)
+                os.link(stage.name, dest)
+            finally:
+                Path(stage.name).unlink(missing_ok=True)
+        except FileExistsError:
+            raise FileExistsError("Choose a new draft filename.") from None
+        except OSError:
+            raise DraftError("Cannot write draft.") from None
 
     def export(self, dest):
         """Write the approved audio only. Never replace the original or any prior file."""
