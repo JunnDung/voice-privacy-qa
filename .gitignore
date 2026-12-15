@@ -16,3 +16,8 @@ recordings/
 models/
 review.json
 words.json
+
+# Smoke-test audio and local evaluation annotations
+.fixtures/
+private-fixtures/
+eval-data/
