@@ -37,6 +37,10 @@ python review_app.py --model-dir models/faster-whisper-small
 
 Open a PCM16 WAV, compare the original and masked playback, then edit or add ranges on the waveform or by entering seconds. Amber rows need attention. Ambiguous candidates remain unmasked until you choose to mask or dismiss them. Listen to the whole current masked version even when no candidates were found. Confirm to enable export. An edit clears confirmation. Export uses a new WAV filename and never changes the source.
 
+### Resume a review locally
+
+Save a review draft to pause before export. Reopen the draft with the exact original WAV; a byte-for-byte copy works even if renamed. The draft contains frame ranges, their review state, and a source fingerprint, not audio, transcripts, or the source path. Keep it private. Reopening a draft never restores export approval: listen again, resolve any ambiguous ranges, and confirm the current result.
+
 ## Compare detectors
 
 The preset remains `legacy` in both the CLI and review app. For experiments, the CLI accepts `--detector digits_only` and `--detector vi_normalized`. See the [benchmark protocol](docs/benchmark-method.md) and [v0.2 synthetic results](docs/v0.2-results.md). These results measure mask time coverage only; there is no verified audible leakage rate on real voices yet.
@@ -44,6 +48,10 @@ The preset remains `legacy` in both the CLI and review app. For experiments, the
 ### Manual review without a model
 
 Run `python review_app.py` without a model to mark regions yourself. If ASR or replay fails on a valid WAV, the review app opens it in clearly labeled manual mode with **no automatic masks** and export still locked until explicit confirmation. A malformed audio file is not opened. Confirming is not proof that no digits remain.
+
+### Prepare the corpus offline
+
+Use the [recording and intake protocol](docs/corpus-intake.md) to create a 60-clip plan and check WAV validity, pending annotations, speaker-slot separation and duplicate audio before running ASR. The checker prints aggregate counts, not filenames, participant IDs or spoken content. Keep all actual study materials in `private/`. Structural readiness does not establish consent, label accuracy or redaction performance.
 
 ### Measure what listeners can hear
 

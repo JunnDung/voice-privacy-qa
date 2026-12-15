@@ -21,3 +21,6 @@ words.json
 .fixtures/
 private-fixtures/
 eval-data/
+
+# Local review-session state (contains sensitive time ranges and an audio fingerprint)
+*.vpqa-draft.json
