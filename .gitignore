@@ -1,0 +1,18 @@
+# Local/cache files and private inputs
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.key
+*.pem
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+private/
+recordings/
+models/
+review.json
+words.json
