@@ -1,0 +1,28 @@
+{
+  "schema": "vpqa.blind-answers.1",
+  "answers": [
+    {
+      "clip": "mnlgawrpstuv",
+      "complete": true,
+      "events": []
+    },
+    {
+      "clip": "qrwiftpmpezx",
+      "complete": true,
+      "events": [
+        {
+          "kind": "digit",
+          "time": 0.54
+        },
+        {
+          "kind": "digit",
+          "time": 1
+        },
+        {
+          "kind": "ordinary_loss",
+          "time": 1.35
+        }
+      ]
+    }
+  ]
+}

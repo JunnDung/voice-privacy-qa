@@ -1,0 +1,66 @@
+{
+  "schema_version": "vpqa.corpus.1",
+  "cases": [
+    {
+      "case_id": "fixture_dev_neg",
+      "speaker_id": "fixture_dev",
+      "split": "dev",
+      "role": "synthetic",
+      "duration": 2,
+      "words": [
+        {
+          "text": "bảy ngày",
+          "start": 0.2,
+          "end": 0.8
+        }
+      ],
+      "ground_truth": []
+    },
+    {
+      "case_id": "fixture_test_pos",
+      "speaker_id": "fixture_test",
+      "split": "test",
+      "role": "synthetic",
+      "duration": 3,
+      "words": [
+        {
+          "text": "không không không",
+          "start": 0.3,
+          "end": 1.1
+        },
+        {
+          "text": "một hai ba bốn",
+          "start": 1.25,
+          "end": 2.45
+        }
+      ],
+      "ground_truth": [
+        {
+          "start": 0.3,
+          "end": 2.45,
+          "kind": "phone"
+        }
+      ]
+    },
+    {
+      "case_id": "fixture_test_neg",
+      "speaker_id": "fixture_test",
+      "split": "test",
+      "role": "synthetic",
+      "duration": 2,
+      "words": [
+        {
+          "text": "thứ hai",
+          "start": 0.25,
+          "end": 0.7
+        },
+        {
+          "text": "ba lăm đồng",
+          "start": 1,
+          "end": 1.4
+        }
+      ],
+      "ground_truth": []
+    }
+  ]
+}

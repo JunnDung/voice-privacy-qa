@@ -1,0 +1,41 @@
+{
+  "schema": "vpqa.blind-key.1",
+  "evidence": "synthetic_practice",
+  "clips": [
+    {
+      "a_code": "azrblkagklof",
+      "b_code": "qrwiftpmpezx",
+      "rate": 100,
+      "frames": 200,
+      "digit_spans": [
+        [
+          29,
+          58
+        ],
+        [
+          90,
+          105
+        ]
+      ],
+      "ordinary_spans": [
+        [
+          120,
+          145
+        ]
+      ]
+    },
+    {
+      "a_code": "bmsgzpmgjlhk",
+      "b_code": "mnlgawrpstuv",
+      "rate": 100,
+      "frames": 100,
+      "digit_spans": [],
+      "ordinary_spans": [
+        [
+          20,
+          70
+        ]
+      ]
+    }
+  ]
+}

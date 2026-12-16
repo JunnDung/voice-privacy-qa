@@ -15,4 +15,23 @@ private/
 recordings/
 models/
 review.json
+review.html
+decisions.json
+audit.json
 words.json
+demo_output/
+dist/
+build/
+*.egg-info/
+
+# Local exports and ASR sidecars (synthetic fixtures in examples/ are source).
+*.words.json
+*.review.json
+*.review.html
+*.audit.json
+*.decisions.json
+*.labels.txt
+blind-key.json
+answers.json
+listener-A/
+listener-B/
