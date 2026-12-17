@@ -41,6 +41,7 @@ ALLOWLISTED_HASH_KEYS = frozenset(
     {
         "input_sha256",
         "output_sha256",
+        "audio_sha256",
         "decisions_sha256",
         "report_sha256",
         "review_plan_sha256",
@@ -71,6 +72,30 @@ def validate_note_code(code: str | None) -> str | None:
     return code
 
 
+def _assert_text_safe(
+    text: str,
+    *,
+    path: str,
+    parent_key: str,
+    forbidden: Sequence[str],
+) -> None:
+    """Reject emails, long digit runs and matched secrets in one exported string."""
+    if parent_key in ALLOWLISTED_HASH_KEYS:
+        return
+    if EMAIL_LIKE_RE.search(text):
+        raise PrivacyLeakError(f"Email-like value detected in export payload at {path}.")
+    if LONG_DIGITS_RE.search(text):
+        raise PrivacyLeakError(
+            f"Long numeric sequence (>=7 digits) detected in export payload at {path}."
+        )
+    lowered = text.lower()
+    for secret in forbidden:
+        if secret in lowered:
+            raise PrivacyLeakError(
+                f"Detected sensitive value leaked into export payload at {path}."
+            )
+
+
 def assert_privacy_safe_payload(
     payload: Any,
     *,
@@ -78,7 +103,11 @@ def assert_privacy_safe_payload(
     _path: str = "$",
     _parent_key: str = "",
 ) -> None:
-    """Recursively verify that an export payload contains no transcript or PII leaks."""
+    """Recursively verify that an export payload contains no transcript or PII leaks.
+
+    Both dictionary keys and string values are scanned; keys are never allowed
+    to carry emails, long digit runs or matched secrets either.
+    """
     normalized_forbidden = [v.lower() for v in forbidden_values if v and len(v) >= 4]
 
     if isinstance(payload, dict):
@@ -89,13 +118,19 @@ def assert_privacy_safe_payload(
                 raise PrivacyLeakError(
                     f"Forbidden PII-bearing key {key_str!r} found at {_path}."
                 )
+            _assert_text_safe(
+                key_str,
+                path=f"{_path}.<key>",
+                parent_key=key_lower,
+                forbidden=normalized_forbidden,
+            )
             assert_privacy_safe_payload(
                 value,
                 forbidden_values=normalized_forbidden,
                 _path=f"{_path}.{key_str}",
                 _parent_key=key_lower,
             )
-    elif isinstance(payload, (list, tuple)):
+    elif isinstance(payload, (list, tuple, set, frozenset)):
         for idx, item in enumerate(payload):
             assert_privacy_safe_payload(
                 item,
@@ -103,22 +138,20 @@ def assert_privacy_safe_payload(
                 _path=f"{_path}[{idx}]",
                 _parent_key=_parent_key,
             )
-    elif isinstance(payload, str):
-        if _parent_key not in ALLOWLISTED_HASH_KEYS:
-            if EMAIL_LIKE_RE.search(payload):
-                raise PrivacyLeakError(
-                    f"Email-like value detected in export payload at {_path}."
-                )
-            if LONG_DIGITS_RE.search(payload):
-                raise PrivacyLeakError(
-                    f"Long numeric sequence (>=7 digits) detected in export payload at {_path}."
-                )
-            lowered = payload.lower()
-            for secret in normalized_forbidden:
-                if secret in lowered:
-                    raise PrivacyLeakError(
-                        f"Detected sensitive value leaked into export payload at {_path}."
-                    )
+    elif isinstance(payload, (str, bytes)):
+        if isinstance(payload, bytes):
+            try:
+                payload = payload.decode("utf-8")
+            except UnicodeDecodeError:
+                # Opaque binary carries no JSON-serializable PII string, but never
+                # let it bypass the guard silently.
+                raise PrivacyLeakError(f"Binary value in export payload at {_path}.") from None
+        _assert_text_safe(
+            payload,
+            path=_path,
+            parent_key=_parent_key,
+            forbidden=normalized_forbidden,
+        )
 
 
 def assert_distinct_paths(paths: Sequence[Path]) -> None:

@@ -15,6 +15,7 @@ import io
 import math
 from pathlib import Path
 import random
+import struct
 import sys
 from typing import Any, Mapping, Sequence
 import wave
@@ -24,6 +25,51 @@ from voice_privacy_qa.privacy_guard import atomic_write_bytes
 
 PCM16_MAX = 32767
 PCM16_MIN = -32768
+
+# C-speed dot product (Python 3.12+); Python 3.10/3.11 fall back to a generator loop.
+_SUMPROD = getattr(math, "sumprod", None)
+
+
+def _finite_option(name: str, value: Any) -> float:
+    """Reject NaN/inf and non-numeric tuning values at the audio boundary."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number (got {value!r}).")
+    return float(value)
+
+
+def _validate_render_options(
+    *, beep_freq_hz: float, beep_dbfs: float, noise_dbfs: float | None, fade_ms: float,
+) -> None:
+    if _finite_option("beep_freq_hz", beep_freq_hz) <= 0:
+        raise ValueError("beep_freq_hz must be > 0")
+    if _finite_option("beep_dbfs", beep_dbfs) > 0:
+        raise ValueError("beep_dbfs must be <= 0")
+    if noise_dbfs is not None and _finite_option("noise_dbfs", noise_dbfs) > 0:
+        raise ValueError("noise_dbfs must be <= 0")
+    if _finite_option("fade_ms", fade_ms) < 0:
+        raise ValueError("fade_ms must be >= 0")
+
+
+def _sum_squares(seq: array) -> float:
+    if _SUMPROD is not None:
+        return float(_SUMPROD(seq, seq))
+    return float(sum(s * s for s in seq))
+
+
+def _dot(x: array, y: array) -> float:
+    if _SUMPROD is not None:
+        return float(_SUMPROD(x, y))
+    return float(sum(a * b for a, b in zip(x, y)))
+
+
+def _write_channel_buffer(
+    samples: array, channels: int, lo: int, hi: int, ch: int, buf: array
+) -> None:
+    """Write one pre-computed mono channel buffer into interleaved PCM16 samples."""
+    if channels == 1:
+        samples[lo:hi] = buf
+    else:
+        samples[lo * channels + ch : hi * channels : channels] = buf
 
 
 @dataclass(frozen=True)
@@ -120,15 +166,24 @@ def sha256_file(path: Path) -> str:
 
 
 def read_pcm16_wav(path: Path) -> WavAudio:
-    """Read and strictly validate an uncompressed PCM 16-bit WAV file."""
+    """Read and strictly validate an uncompressed PCM 16-bit WAV file.
+
+    Raises ValueError for malformed or truncated files so every caller can
+    fail closed with one clean error type.
+    """
     file_bytes = path.read_bytes()
-    with wave.open(io.BytesIO(file_bytes), "rb") as reader:
-        params = reader.getparams()
-        if params.sampwidth != 2 or params.comptype != "NONE":
-            raise ValueError("Use an uncompressed PCM 16-bit WAV.")
-        if params.framerate <= 0 or params.nchannels <= 0:
-            raise ValueError("WAV header has invalid sample rate or channel count.")
-        raw = reader.readframes(params.nframes)
+    try:
+        with wave.open(io.BytesIO(file_bytes), "rb") as reader:
+            params = reader.getparams()
+            if params.sampwidth != 2 or params.comptype != "NONE":
+                raise ValueError("Use an uncompressed PCM 16-bit WAV.")
+            if params.framerate <= 0 or params.nchannels <= 0:
+                raise ValueError("WAV header has invalid sample rate or channel count.")
+            raw = reader.readframes(params.nframes)
+    except ValueError:
+        raise
+    except (wave.Error, EOFError, struct.error) as exc:
+        raise ValueError(f"Invalid or truncated WAV file: {exc}") from exc
 
     expected_bytes = params.nframes * params.nchannels * 2
     if len(raw) != expected_bytes:
@@ -198,10 +253,8 @@ def _chunk_rms_mono(samples: array, channels: int, lo_frame: int, hi_frame: int)
         return 0.0
     lo_s = lo_frame * channels
     hi_s = hi_frame * channels
-    acc = 0.0
-    for s in samples[lo_s:hi_s]:
-        acc += s * s
-    return math.sqrt(acc / (count * channels))
+    total = _sum_squares(samples[lo_s:hi_s])
+    return math.sqrt(total / (count * channels))
 
 
 def _estimate_noise_floor_rms(
@@ -271,34 +324,7 @@ def _extract_mask_spans(
 
     if not raw_spans:
         return []
-
-    raw_spans.sort(key=lambda s: (s.lo, s.hi))
-    merged: list[MaskSpan] = [raw_spans[0]]
-    for span in raw_spans[1:]:
-        prev = merged[-1]
-        if span.lo <= prev.hi:
-            # Merge overlapping/adjacent ranges cleanly; prefer beep/noise if either requested
-            chosen_mode = prev.mode if prev.mode == span.mode else default_mode
-            merged[-1] = MaskSpan(lo=prev.lo, hi=max(prev.hi, span.hi), mode=chosen_mode)
-        else:
-            merged.append(span)
-    return merged
-
-
-def _apply_edge_envelope(val: float, idx: int, length: int, ramp: int) -> float:
-    if ramp <= 0 or length <= 1:
-        return val
-    effective_ramp = min(ramp, length // 2)
-    if effective_ramp <= 0:
-        return val
-    if idx < effective_ramp:
-        gain = 0.5 * (1.0 - math.cos(math.pi * (idx + 0.5) / effective_ramp))
-        return val * gain
-    dist_end = length - 1 - idx
-    if dist_end < effective_ramp:
-        gain = 0.5 * (1.0 - math.cos(math.pi * (dist_end + 0.5) / effective_ramp))
-        return val * gain
-    return val
+    return _merge_mask_spans(raw_spans, default_mode)
 
 
 def _fill_beep(
@@ -310,17 +336,32 @@ def _fill_beep(
     freq_hz: float,
     dbfs: float,
 ) -> None:
+    """Overwrite [lo, hi) with an anti-click-ramped beep (computed once per span)."""
     amp = min(float(PCM16_MAX), _dbfs_to_amp(dbfs))
     length = hi - lo
     ramp = max(1, int(rate * 0.005))  # 5ms internal anti-click ramp
+    effective_ramp = min(ramp, length // 2)
     two_pi_f_over_r = 2.0 * math.pi * freq_hz / rate
+    sin = math.sin
+    cos = math.cos
+    pi = math.pi
+    mono = array("h", bytes(length * 2))
     for i in range(length):
-        val = amp * math.sin(two_pi_f_over_r * i)
-        val = _apply_edge_envelope(val, i, length, ramp)
-        sample_int = max(PCM16_MIN, min(PCM16_MAX, int(round(val))))
-        base = (lo + i) * channels
-        for ch in range(channels):
-            samples[base + ch] = sample_int
+        val = amp * sin(two_pi_f_over_r * i)
+        if effective_ramp > 0:
+            if i < effective_ramp:
+                val *= 0.5 * (1.0 - cos(pi * (i + 0.5) / effective_ramp))
+            elif i >= length - effective_ramp:
+                dist_end = length - 1 - i
+                val *= 0.5 * (1.0 - cos(pi * (dist_end + 0.5) / effective_ramp))
+        sample_int = int(round(val))
+        if sample_int > PCM16_MAX:
+            sample_int = PCM16_MAX
+        elif sample_int < PCM16_MIN:
+            sample_int = PCM16_MIN
+        mono[i] = sample_int
+    for ch in range(channels):
+        _write_channel_buffer(samples, channels, lo, hi, ch, mono)
 
 
 def _fill_comfort_noise(
@@ -334,23 +375,44 @@ def _fill_comfort_noise(
 ) -> None:
     """Synthesize smooth room-tone comfort noise replacing original audio completely."""
     rng = random.Random(seed)
+    gauss = rng.gauss
     length = hi - lo
     ramp = max(1, int(rate * 0.006))
+    effective_ramp = min(ramp, length // 2)
     # Gentle 1-pole low-pass gives natural room-tone texture rather than harsh hiss.
     # For alpha=0.35, output std is ~ sqrt(alpha/(2-alpha)) * input_std ≈ 0.460 * input_std.
     alpha = 0.35
     scale = target_rms / math.sqrt(alpha / (2.0 - alpha))
-    state = [0.0] * channels
-    for i in range(length):
-        base = (lo + i) * channels
-        for ch in range(channels):
-            white = rng.gauss(0.0, scale)
-            state[ch] = alpha * white + (1.0 - alpha) * state[ch]
-            val = _apply_edge_envelope(state[ch], i, length, ramp)
-            samples[base + ch] = max(PCM16_MIN, min(PCM16_MAX, int(round(val))))
+    # Draw in the original sample-major / channel-minor order so the deterministic
+    # output stays byte-identical to the reference implementation.
+    draws = [gauss(0.0, scale) for _ in range(length * channels)]
+    one_minus = 1.0 - alpha
+    cos = math.cos
+    pi = math.pi
+    for ch in range(channels):
+        white = draws[ch::channels]
+        state = 0.0
+        buf = array("h", bytes(length * 2))
+        for i in range(length):
+            state = alpha * white[i] + one_minus * state
+            val = state
+            if effective_ramp > 0:
+                if i < effective_ramp:
+                    val *= 0.5 * (1.0 - cos(pi * (i + 0.5) / effective_ramp))
+                elif i >= length - effective_ramp:
+                    dist_end = length - 1 - i
+                    val *= 0.5 * (1.0 - cos(pi * (dist_end + 0.5) / effective_ramp))
+            sample_int = int(round(val))
+            if sample_int > PCM16_MAX:
+                sample_int = PCM16_MAX
+            elif sample_int < PCM16_MIN:
+                sample_int = PCM16_MIN
+            buf[i] = sample_int
+        _write_channel_buffer(samples, channels, lo, hi, ch, buf)
 
 
 def _merge_mask_spans(spans: list[MaskSpan], default_mode: MaskMode) -> list[MaskSpan]:
+    """Merge overlapping/adjacent spans; mixed-mode merges fall back to default_mode."""
     if not spans:
         return []
     ordered = sorted(spans, key=lambda s: (s.lo, s.hi))
@@ -468,6 +530,14 @@ def mask_pcm16(
     frame_bytes = channels * 2
     if len(raw) % frame_bytes != 0:
         raise ValueError("PCM16 buffer length must be a multiple of channels * 2.")
+    pb = pad if pad_before is None else pad_before
+    pa = pad if pad_after is None else pad_after
+    for name, value in (("pad", pad), ("pad_before", pb), ("pad_after", pa), ("max_snap_ms", max_snap_ms)):
+        if _finite_option(name, value) < 0:
+            raise ValueError(f"{name} must be >= 0")
+    _validate_render_options(
+        beep_freq_hz=beep_freq_hz, beep_dbfs=beep_dbfs, noise_dbfs=noise_dbfs, fade_ms=fade_ms,
+    )
 
     mask_mode = mode if isinstance(mode, MaskMode) else MaskMode.parse(mode)
     pb = pad if pad_before is None else pad_before
@@ -501,6 +571,9 @@ def render_frame_mask(
     """Render exactly the supplied frame intervals; no timestamp rounding or padding."""
     if channels <= 0 or rate <= 0 or len(raw) % (channels * 2):
         raise ValueError("Invalid PCM16 frame layout.")
+    _validate_render_options(
+        beep_freq_hz=beep_freq_hz, beep_dbfs=beep_dbfs, noise_dbfs=noise_dbfs, fade_ms=fade_ms,
+    )
     total_frames = len(raw) // (channels * 2)
     if any(
         type(s.lo) is not int or type(s.hi) is not int or not 0 <= s.lo < s.hi <= total_frames
@@ -565,8 +638,7 @@ def render_frame_mask(
         if s.mode == MaskMode.SILENCE:
             start_s = s.lo * channels
             end_s = s.hi * channels
-            for pos in range(start_s, end_s):
-                samples[pos] = 0
+            samples[start_s:end_s] = array("h", bytes((end_s - start_s) * 2))
         elif s.mode == MaskMode.BEEP:
             _fill_beep(samples, channels, rate, s.lo, s.hi, beep_freq_hz, beep_dbfs)
         elif s.mode == MaskMode.COMFORT_NOISE:
@@ -582,17 +654,13 @@ def _abs_pearson_corr(orig: array, masked: array, start_s: int, end_s: int) -> f
     n = end_s - start_s
     if n < 2:
         return None
-    mean_x = sum(orig[start_s:end_s]) / n
-    mean_y = sum(masked[start_s:end_s]) / n
-    num = 0.0
-    den_x = 0.0
-    den_y = 0.0
-    for pos in range(start_s, end_s):
-        dx = orig[pos] - mean_x
-        dy = masked[pos] - mean_y
-        num += dx * dy
-        den_x += dx * dx
-        den_y += dy * dy
+    xs = orig[start_s:end_s]
+    ys = masked[start_s:end_s]
+    sum_x = sum(xs)
+    sum_y = sum(ys)
+    num = _dot(xs, ys) - (sum_x * sum_y) / n
+    den_x = _sum_squares(xs) - (sum_x * sum_x) / n
+    den_y = _sum_squares(ys) - (sum_y * sum_y) / n
     if den_x <= 1e-9 or den_y <= 1e-9:
         return 0.0
     return abs(num / math.sqrt(den_x * den_y))
@@ -631,7 +699,7 @@ def analyze_audio_masking(
         start_s = lo * channels
         end_s = hi * channels
         if mode == MaskMode.SILENCE:
-            if any(masked_samples[pos] != 0 for pos in range(start_s, end_s)):
+            if masked_raw[start_s * 2 : end_s * 2].strip(b"\x00"):
                 silence_zero_verified = False
         else:
             corr = _abs_pearson_corr(orig_samples, masked_samples, start_s, end_s)
@@ -703,15 +771,59 @@ def analyze_audio_masking(
     )
 
 
+_AUDIO_CHUNK_IDS = frozenset({"fmt", "data"})
+_RIFF_MAX_CHUNKS = 64
+
+
+def _riff_chunk_ids(file_bytes: bytes) -> list[str]:
+    """Return printable RIFF chunk IDs in file order (never chunk contents).
+
+    Only 4-byte identifiers are reported, so tags such as LIST/INFO or bext are
+    surfaced without copying any metadata text into privacy-safe reports.
+    """
+    if len(file_bytes) < 12 or file_bytes[:4] != b"RIFF" or file_bytes[8:12] != b"WAVE":
+        return []
+    ids: list[str] = []
+    pos = 12
+    total = len(file_bytes)
+    while pos + 8 <= total and len(ids) < _RIFF_MAX_CHUNKS:
+        raw_id = file_bytes[pos : pos + 4]
+        size = int.from_bytes(file_bytes[pos + 4 : pos + 8], "little")
+        label = "".join(chr(b) if 32 <= b < 127 else "?" for b in raw_id).strip()
+        if label and label not in ids:
+            ids.append(label)
+        if size <= 0:
+            break
+        pos += 8 + size + (size & 1)
+    return ids
+
+
+def _chunk_metadata_fields(chunk_ids: Sequence[str]) -> dict[str, Any]:
+    metadata_ids = [cid for cid in chunk_ids if cid.lower() not in _AUDIO_CHUNK_IDS]
+    fields: dict[str, Any] = {
+        "chunk_ids": list(chunk_ids),
+        "metadata_chunk_ids": metadata_ids,
+        "has_metadata_chunks": bool(metadata_ids),
+    }
+    if metadata_ids:
+        fields["metadata_hint"] = (
+            "WAV carries non-audio metadata chunks ("
+            + ", ".join(metadata_ids)
+            + "); redact/finalize outputs drop them, but strip them before sharing the original."
+        )
+    return fields
+
+
 def inspect_wav(path: Path) -> dict[str, Any]:
     """Return privacy-safe technical diagnostics for a WAV file (pre-flight check)."""
     file_bytes = path.read_bytes()
     digest = sha256_bytes(file_bytes)
+    chunk_fields = _chunk_metadata_fields(_riff_chunk_ids(file_bytes))
     try:
         with wave.open(io.BytesIO(file_bytes), "rb") as reader:
             params = reader.getparams()
             raw = reader.readframes(params.nframes)
-    except wave.Error as exc:
+    except (wave.Error, EOFError, struct.error) as exc:
         return {
             "valid_wav": False,
             "pcm16_compatible": False,
@@ -719,6 +831,23 @@ def inspect_wav(path: Path) -> dict[str, Any]:
             "file_bytes": len(file_bytes),
             "error": str(exc),
             "conversion_hint": "ffmpeg -i input_file -ar 16000 -ac 1 -c:a pcm_s16le output.wav",
+            **chunk_fields,
+        }
+
+    expected_bytes = params.nframes * params.nchannels * params.sampwidth
+    if len(raw) != expected_bytes:
+        return {
+            "valid_wav": False,
+            "pcm16_compatible": False,
+            "sha256": digest,
+            "file_bytes": len(file_bytes),
+            "framerate_hz": params.framerate,
+            "channels": params.nchannels,
+            "sample_width_bytes": params.sampwidth,
+            "nframes": params.nframes,
+            "error": f"Truncated WAV PCM payload: expected {expected_bytes} bytes, got {len(raw)}.",
+            "conversion_hint": "Re-encode the recording to PCM16 WAV before redaction.",
+            **chunk_fields,
         }
 
     duration = params.nframes / params.framerate if params.framerate > 0 else 0.0
@@ -735,12 +864,13 @@ def inspect_wav(path: Path) -> dict[str, Any]:
         "compression_type": params.comptype,
         "nframes": params.nframes,
         "duration_sec": round(duration, 4),
+        **chunk_fields,
     }
 
     if pcm16_ok and len(raw) == params.nframes * params.nchannels * 2 and params.nframes > 0:
         samples = _pcm16_to_array(raw)
-        peak = max(abs(s) for s in samples)
-        clipped = sum(1 for s in samples if s >= PCM16_MAX or s <= PCM16_MIN)
+        peak = max(max(samples), -min(samples))
+        clipped = samples.count(PCM16_MAX) + samples.count(PCM16_MIN)
         overall_rms = _chunk_rms_mono(samples, params.nchannels, 0, params.nframes)
         floor_rms = _estimate_noise_floor_rms(samples, params.framerate, params.nchannels)
         info.update(

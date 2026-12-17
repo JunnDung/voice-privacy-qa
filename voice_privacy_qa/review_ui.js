@@ -214,9 +214,12 @@ async function loadAudioFile(file, slot, infoEl) {
 }
 
 document.getElementById("previewFile").addEventListener("change", (e) => {
+  // Cancelling the file dialog must not wipe an already verified buffer.
+  if (!e.target.files || !e.target.files.length) return;
   loadAudioFile(e.target.files[0], "preview", document.getElementById("previewInfo"));
 });
 document.getElementById("origFile").addEventListener("change", (e) => {
+  if (!e.target.files || !e.target.files.length) return;
   loadAudioFile(e.target.files[0], "original", document.getElementById("origInfo"));
 });
 

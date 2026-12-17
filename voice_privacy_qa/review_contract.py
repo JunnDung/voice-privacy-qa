@@ -26,6 +26,8 @@ PLAN_SCHEMA = "1.0"
 NOTE_CODES = frozenset((
     "reviewed_ok", "verified_no_leak", "extended_boundary",
     "false_positive_unmasked", "manual_missed_pii", "low_confidence_confirmed",
+    # Emitted by parse_audacity_labels() for legacy label-track imports.
+    "audacity_reviewed",
 ))
 _MODES = frozenset(m.value for m in MaskMode)
 _FID = re.compile(r"F[0-9]{3,6}")

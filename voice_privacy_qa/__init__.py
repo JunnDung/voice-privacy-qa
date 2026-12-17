@@ -9,6 +9,7 @@ from voice_privacy_qa.audio import (
     write_pcm16_wav,
 )
 from voice_privacy_qa.detectors import detect, detect_findings, detect_findings_with_secrets
+from voice_privacy_qa.leak_probe import probe_final_audio, probe_words
 from voice_privacy_qa.models import (
     Finding,
     MaskMode,
@@ -38,6 +39,8 @@ __all__ = [
     "detect_findings_with_secrets",
     "inspect_wav",
     "mask_pcm16",
+    "probe_final_audio",
+    "probe_words",
     "read_pcm16_wav",
     "sanitize_asr_words",
     "validate_words",

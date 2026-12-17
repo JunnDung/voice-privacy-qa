@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 import math
 from typing import Any, Sequence
@@ -27,9 +27,16 @@ class MaskMode(str, Enum):
 
 VALID_ACTIONS = frozenset({"mask", "mask_and_review", "review", "ignore"})
 DEFAULT_ENTITIES = ("phone", "cccd", "email", "payment_card", "otp", "bank_account")
-EXTENDED_ENTITIES = ("dob", "person_name")
+EXTENDED_ENTITIES = ("dob", "person_name", "address")
 ALL_ENTITIES = DEFAULT_ENTITIES
 ALL_INCLUDING_EXTENDED_ENTITIES = DEFAULT_ENTITIES + EXTENDED_ENTITIES
+
+
+def _finite(name: str, value: Any) -> float:
+    """Coerce a numeric field to float, rejecting bool/NaN/inf early."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number (got {value!r}).")
+    return float(value)
 
 
 @dataclass(frozen=True)
@@ -61,8 +68,14 @@ class Finding:
     def __post_init__(self) -> None:
         if self.action not in VALID_ACTIONS:
             raise ValueError(f"Invalid finding action: {self.action!r}")
+        _finite("start", self.start)
+        _finite("end", self.end)
         if self.start < 0 or self.end < self.start:
             raise ValueError(f"Invalid finding interval: [{self.start}, {self.end}]")
+        if self.score is not None:
+            _finite("score", self.score)
+        if self.min_word_confidence is not None:
+            _finite("min_word_confidence", self.min_word_confidence)
 
     def to_public_dict(self) -> dict[str, Any]:
         """Serialize only privacy-safe metadata (never raw text or PII digits)."""
@@ -103,10 +116,16 @@ class ReviewDecision:
     def __post_init__(self) -> None:
         if self.decision not in ("mask", "unmask"):
             raise ValueError(f"Invalid review decision: {self.decision!r}")
+        _finite("start", self.start)
+        _finite("end", self.end)
         if self.start < 0 or self.end < self.start:
             raise ValueError(f"Invalid review interval: [{self.start}, {self.end}]")
         if self.mask_mode is not None:
             MaskMode.parse(self.mask_mode)
+        for name in ("pad_before", "pad_after"):
+            value = getattr(self, name)
+            if value is not None and _finite(name, value) < 0:
+                raise ValueError(f"{name} must be >= 0")
 
 
 @dataclass(frozen=True)
@@ -133,6 +152,16 @@ class RedactionConfig:
     context_window_seconds: float = 3.5
 
     def __post_init__(self) -> None:
+        for name in (
+            "max_gap", "review_join_gap", "low_confidence_threshold", "pad_before",
+            "pad_after", "fade_ms", "max_snap_ms", "beep_freq_hz", "beep_dbfs",
+            "context_window_seconds",
+        ):
+            _finite(name, getattr(self, name))
+        if type(self.context_window_words) is not int or self.context_window_words <= 0:
+            raise ValueError("context_window_words must be a positive integer")
+        if self.noise_dbfs is not None:
+            _finite("noise_dbfs", self.noise_dbfs)
         if self.max_gap < 0:
             raise ValueError("max_gap must be >= 0")
         if self.review_join_gap < self.max_gap:
@@ -151,6 +180,8 @@ class RedactionConfig:
             raise ValueError("beep_dbfs must be <= 0")
         if self.noise_dbfs is not None and self.noise_dbfs > 0:
             raise ValueError("noise_dbfs must be <= 0")
+        if self.context_window_seconds < 0:
+            raise ValueError("context_window_seconds must be >= 0")
 
 
 def validate_words(
@@ -255,13 +286,23 @@ def parse_words_json(raw_json: str) -> list[Word]:
             raise ValueError(
                 f"Word entry at index {idx} must contain 'text', 'start', and 'end'."
             )
+        if not isinstance(item["text"], str):
+            raise ValueError(f"Word entry at index {idx} has non-string text.")
         conf = item.get("confidence")
+        try:
+            start = _finite(f"Word entry at index {idx} 'start'", item["start"])
+            end = _finite(f"Word entry at index {idx} 'end'", item["end"])
+            confidence = None if conf is None else _finite(
+                f"Word entry at index {idx} 'confidence'", conf
+            )
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
         words.append(
             Word(
-                text=str(item["text"]),
-                start=float(item["start"]),
-                end=float(item["end"]),
-                confidence=None if conf is None else float(conf),
+                text=item["text"],
+                start=start,
+                end=end,
+                confidence=confidence,
             )
         )
     return words

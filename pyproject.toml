@@ -29,12 +29,21 @@ dependencies = []
 
 [project.optional-dependencies]
 asr = ["faster-whisper>=1.0.0"]
+dev = ["ruff>=0.6", "build>=1.2"]
 
 [project.scripts]
 voice-privacy-qa = "voice_privacy_qa.cli:main"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
 
 [tool.setuptools.packages.find]
 include = ["voice_privacy_qa*"]
 
 [tool.setuptools.package-data]
-voice_privacy_qa = ["review_ui.js"]
+voice_privacy_qa = ["review_ui.js", "review_template.html"]

@@ -1,6 +1,6 @@
 # Real-Speech Privacy QA Evaluation Protocol
 
-This document defines the measurable validation procedure required before using Voice Privacy QA on real Vietnamese recordings. Synthetic tests in `voice_privacy_qa/qa_eval.py` verify logic and audio mechanics only; they **do not** measure real-speech privacy risk.
+This document defines the measurable validation procedure required before using Voice Privacy QA on real Vietnamese recordings. Synthetic tests in `voice_privacy_qa/qa_eval/` verify logic and audio mechanics only; they **do not** measure real-speech privacy risk.
 
 ---
 

@@ -56,15 +56,17 @@ Mã nạp mô hình dùng `local_files_only=True` và bật cờ offline. Repo k
 | --- | --- |
 | Tiền kiểm dataset | `python redact.py corpus-check examples/corpus.synthetic.json` |
 | Mô phỏng che phủ theo mốc | `python redact.py eval --drift-sweep --wer-stress --snap-eval` |
+| Hàng rào hồi quy benchmark | `python redact.py eval --gate` (thoát mã 2 nếu chỉ số synthetic xấu đi) |
+| Kiểm chứng sau xuất (ASR round-trip) | `python redact.py verify-final private/final.wav --model-dir models/whisper-vi-ct2 --audit private/audit.json` — chỉ xuất số đếm, loại và mốc, không transcript; thoát mã 2 nếu nghi còn PII |
 | Tạo, chấm phiếu kiểm nghe mù | `audit-form` và `audit-score --blind-key`; xem [hướng dẫn](docs/KIEM_NGHE_MU.md) |
 | Khoảng bất định theo người nói | Bootstrap theo cụm, không coi nhiều vùng của cùng một người là độc lập. Không tính khoảng khi thiếu mã nhóm, dưới 20 nhóm hoặc dữ liệu suy biến. [Ví dụ tổng hợp](docs/KIEM_NGHE_MU.md#4-khoảng-bất-định-lấy-mẫu-lại-theo-người-nói) |
 
-Tiền kiểm manifest giúp tách tập theo mã người nói khai báo, chặn trùng fingerprint khai báo và không gộp các nguồn bằng chứng. Nó không chứng thực danh tính, quyền dùng hoặc sự đồng thuận. `eval` đo che phủ theo thời điểm và kiểm tra năng lượng trên tín hiệu tổng hợp, không đo tai người có nhận ra chữ số. Phiếu kiểm nghe chỉ lưu loại dấu và mốc thời gian, không ghi chữ số nghe được.
+Tiền kiểm manifest giúp tách tập theo mã người nói khai báo, chặn trùng fingerprint khai báo và không gộp các nguồn bằng chứng. Nó không chứng thực danh tính, quyền dùng hoặc sự đồng thuận. `eval` đo che phủ theo thời điểm và kiểm tra năng lượng trên tín hiệu tổng hợp, không đo tai người có nhận ra chữ số. `verify-final` chạy lại ASR offline trên WAV đã xuất rồi chạy lại detector: đây chỉ là **proxy** phát hiện sớm, không thay thế kiểm nghe mù trên WAV cuối. Phiếu kiểm nghe chỉ lưu loại dấu và mốc thời gian, không ghi chữ số nghe được.
 
 ## Giới hạn và dữ liệu
 
 - Chưa đo khả năng che số điện thoại nói tiếng Việt trên người nói có đồng thuận hoặc kiểm nghe mù với người thật. `0` lỗi trong fixture không có nghĩa rủi ro bằng không.
-- Không ẩn danh giọng nói, không đảm bảo tìm hết PII trong nói chồng nhau hoặc khi ASR bỏ sót. Không hỗ trợ phát hiện địa chỉ tự do; tên riêng thử nghiệm chỉ gắn cờ. Báo cáo kỹ thuật không chứa transcript theo thiết kế, nhưng **WAV preview/final vẫn có thể còn nội dung nhạy cảm**.
+- Không ẩn danh giọng nói, không đảm bảo tìm hết PII trong nói chồng nhau hoặc khi ASR bỏ sót. Địa chỉ và tên riêng chỉ có detector thử nghiệm theo cụm từ gợi ý, **luôn ở mức `review` (không tự động che)** và chỉ bật khi chọn `--entities all+extended`; không hỗ trợ địa chỉ/tên tự do ngoài ngữ cảnh đó. Báo cáo kỹ thuật không chứa transcript theo thiết kế, nhưng **WAV preview/final vẫn có thể còn nội dung nhạy cảm**.
 - Không commit bản ghi, tệp sidecar chứa transcript, khóa kiểm nghe, phiếu thật, credentials hay đầu ra. Các ví dụ JSON trong repo được tự tạo, không trích từ dữ liệu người dùng.
 
 ## Tài liệu
@@ -73,6 +75,7 @@ Tiền kiểm manifest giúp tách tập theo mã người nói khai báo, chặ
 - [Chọn dataset tiếng Việt và lưu ý giấy phép](docs/DATASET_SELECTION_VI.md)
 - [Thiết kế đánh giá và manifest](docs/EVALUATION_PROTOCOL.md)
 - [Kiểm nghe mù và bootstrap theo người nói](docs/KIEM_NGHE_MU.md)
+- [Dự án tương tự, nghiên cứu liên quan & bài học áp dụng](docs/RELATED_WORK.md)
 - [Bằng chứng kiểm thử v0.3 và cách tái chạy](docs/VERIFICATION.md)
 
 Tham khảo thiết kế: [Audio PII Redaction](https://github.com/cleanroom-ai/audio-pii-redaction) cho reviewer offline; [Microsoft Presidio](https://github.com/microsoft/presidio) cho tổ chức bộ nhận diện; [faster-whisper](https://github.com/SYSTRAN/faster-whisper) cho mốc từ. Quy trình duyệt theo frame, kiểm tra nguồn và giao thức đánh giá tiếng Việt được mô tả trong tài liệu của dự án.
